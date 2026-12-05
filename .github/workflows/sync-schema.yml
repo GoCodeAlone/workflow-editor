@@ -81,7 +81,7 @@ jobs:
       - run: bash scripts/package-release-artifacts.sh
 
       - name: Publish to GitHub Packages
-        run: npm publish || echo "Publish failed (version may already exist)"
+        run: npm publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
