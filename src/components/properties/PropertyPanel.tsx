@@ -10,6 +10,7 @@ import FilePicker from './FilePicker.tsx';
 import SqlEditor from './SqlEditor.tsx';
 import DelegateServicePicker from './DelegateServicePicker.tsx';
 import RoutePipelineEditor from './RoutePipelineEditor.tsx';
+import { buildPipelineChains, matchRoutePipelineChains } from '../../utils/serialization.ts';
 import FieldPicker from './FieldPicker.tsx';
 
 // Resolve inherited value for a field based on incoming edges.
@@ -673,6 +674,7 @@ function HandlerRoutesEditor({
   delegate,
 }: {
   routes: Array<{
+    pipelineRouteId?: string;
     method: string;
     path: string;
     middlewares?: string[];
@@ -698,40 +700,15 @@ function HandlerRoutesEditor({
     .filter((n) => n.data.moduleType.startsWith('http.middleware.'))
     .map((n) => n.data.label);
 
-  // Detect pipeline-flow chain from this handler node
-  const pipelineChain = useMemo(() => {
-    const chain: Array<{ id: string; label: string; type: string }> = [];
-    const pipelineEdges = edges.filter(
-      (e) => (e.data as Record<string, unknown> | undefined)?.edgeType === 'pipeline-flow',
-    );
-    if (pipelineEdges.length === 0) return chain;
-
-    // Find the first step connected from this handler
-    const firstEdge = pipelineEdges.find((e) => e.source === nodeId);
-    if (!firstEdge) return chain;
-
-    // Build adjacency for step-to-step
-    const nextStep = new Map<string, string>();
-    for (const e of pipelineEdges) {
-      if (e.source !== nodeId) {
-        nextStep.set(e.source, e.target);
-      }
+  // Use the same route binding and topology checks as export.
+  const pipelineState = useMemo(() => {
+    try {
+      const chains = buildPipelineChains(edges.filter((edge) => edge.data?.edgeType === 'pipeline-flow'), nodes);
+      return { byRoute: matchRoutePipelineChains(chains.get(nodeId) ?? [], routes), invalid: false };
+    } catch {
+      return { byRoute: new Map<number, typeof nodes>(), invalid: true };
     }
-
-    // Walk the chain
-    let currentId: string | undefined = firstEdge.target;
-    const visited = new Set<string>();
-    while (currentId && !visited.has(currentId)) {
-      visited.add(currentId);
-      const node = nodes.find((n) => n.id === currentId);
-      if (node && node.data.moduleType.startsWith('step.')) {
-        chain.push({ id: node.id, label: node.data.label, type: node.data.moduleType });
-      }
-      currentId = nextStep.get(currentId);
-    }
-
-    return chain;
-  }, [nodeId, edges, nodes]);
+  }, [nodeId, edges, nodes, routes]);
 
   const handleDelete = (idx: number) => {
     if (!window.confirm('Delete this route?')) return;
@@ -763,6 +740,7 @@ function HandlerRoutesEditor({
     const updated = routes.map((r, i) => {
       if (i !== editIdx) return r;
       const route: typeof routes[number] = {
+        ...(r.pipelineRouteId !== undefined ? { pipelineRouteId: r.pipelineRouteId } : {}),
         method: newMethod,
         path: newPath.trim(),
       };
@@ -860,6 +838,9 @@ function HandlerRoutesEditor({
           }}
         >
           {routes.map((route, i) => {
+            const pipelineChain = (pipelineState.byRoute.get(i) ?? []).map((node) => ({
+              id: node.id, label: node.data.label, type: node.data.moduleType,
+            }));
             const methodColor = HTTP_METHOD_COLORS[route.method] ?? '#cdd6f4';
             if (editIdx === i) {
               return (
@@ -962,7 +943,11 @@ function HandlerRoutesEditor({
                   </button>
                 </div>
                 <div style={{ padding: '0 10px 4px' }}>
-                  {pipelineChain.length > 0 ? (
+                  {pipelineState.invalid ? (
+                    <div role="alert" style={{ color: '#f38ba8', fontSize: 10 }}>
+                      Resolve ambiguous pipeline connections before exporting.
+                    </div>
+                  ) : pipelineChain.length > 0 ? (
                     <div style={{ marginTop: 4 }}>
                       <div style={{ fontSize: 10, color: '#585b70', marginBottom: 2 }}>
                         Pipeline (canvas)
