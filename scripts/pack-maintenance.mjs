@@ -22,7 +22,7 @@ function pack(outputDirectory) {
   const sourceBytes = readFileSync(join(checkout, 'package.json'));
   const manifest = JSON.parse(sourceBytes);
   assert.equal(manifest.name, '@gocodealone/workflow-editor', 'source package identity');
-  assert.equal(manifest.version, '0.2.1', 'source package identity');
+  assert.equal(manifest.version, '0.2.2', 'source package identity');
   const dist = join(checkout, 'dist');
   assert(lstatSync(dist).isDirectory(), 'dist must be a built directory');
   for (const entry of ['dist/utils/index.js', 'dist/utils/index.cjs']) {
@@ -45,7 +45,7 @@ function pack(outputDirectory) {
     assert.deepEqual(readFileSync(join(checkout, 'package.json')), sourceBytes, 'source manifest changed during staging');
     const result = JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts'], { cwd: stage, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
     assert.equal(result.length, 1, 'npm must return one packed artifact');
-    const filename = 'gocodealone-workflow-editor-0.2.1.tgz';
+    const filename = 'gocodealone-workflow-editor-0.2.2.tgz';
     assert.equal(result[0].filename, filename, 'unexpected npm artifact filename');
     const stagedTarball = join(stage, filename);
     const packed = JSON.parse(execFileSync('tar', ['-xOf', stagedTarball, 'package/package.json'], { encoding: 'utf8' }));
