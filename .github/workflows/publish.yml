@@ -47,7 +47,7 @@ jobs:
           npm publish "$tarball" --tag maintenance-0.2
           gh release create "$TAG" "$tarball" --verify-tag --latest=false \
             --title "Workflow Editor $TAG (0.2 maintenance)" \
-            --notes "Compatible bundled YAML security backport for 0.2 consumers."
+            --notes-file CHANGELOG.md
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}

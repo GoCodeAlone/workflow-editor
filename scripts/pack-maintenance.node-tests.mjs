@@ -18,7 +18,7 @@ function fixture(t) {
     if (existsSync(join(project, 'scripts', script))) cpSync(join(project, 'scripts', script), join(checkout, 'scripts', script));
   }
   cpSync(join(project, 'dist'), join(checkout, 'dist'), { recursive: true });
-  writeFileSync(join(checkout, 'package.json'), JSON.stringify({ ...sourceManifest, version: '0.2.1' }, null, 2));
+  writeFileSync(join(checkout, 'package.json'), JSON.stringify({ ...sourceManifest, version: '0.2.2' }, null, 2));
   writeFileSync(join(checkout, 'not-for-publication.txt'), 'private fixture marker');
   symlinkSync(join(project, 'node_modules'), join(checkout, 'node_modules'), 'dir');
   execFileSync('git', ['init', '--quiet', '--initial-branch=main'], { cwd: checkout });
@@ -45,10 +45,10 @@ test('packer stamps actual Git HEAD, preserves source bytes, and packs only actu
   const proof = JSON.parse(result.stdout);
   const tarball = proof.tarball;
   assert.equal(proof.gitHead, f.head);
-  assert.equal(proof.version, '0.2.1');
-  assert.equal(tarball, join(f.output, 'gocodealone-workflow-editor-0.2.1.tgz'));
+  assert.equal(proof.version, '0.2.2');
+  assert.equal(tarball, join(f.output, 'gocodealone-workflow-editor-0.2.2.tgz'));
   const manifest = packedManifest(tarball);
-  assert.equal(manifest.version, '0.2.1');
+  assert.equal(manifest.version, '0.2.2');
   assert.equal(manifest.gitHead, f.head);
   assert.deepEqual(readFileSync(join(f.checkout, 'package.json')), before);
   assert.deepEqual(execFileSync('tar', ['-xOf', tarball, 'package/dist/utils/index.js']), readFileSync(join(f.checkout, 'dist/utils/index.js')));
@@ -62,7 +62,7 @@ for (const [name, damage, pattern] of [
   ['missing built export', (f) => rmSync(join(f.checkout, 'dist/utils/index.cjs')), /built export/],
   ['non-Git checkout', (f) => rmSync(join(f.checkout, '.git'), { recursive: true }), /Git HEAD/],
   ['invalid manifest', (f) => writeFileSync(join(f.checkout, 'package.json'), '{'), /JSON/],
-  ['wrong package identity', (f) => writeFileSync(join(f.checkout, 'package.json'), JSON.stringify({ ...sourceManifest, name: 'not-the-editor', version: '0.2.1' })), /package identity/],
+  ['wrong package identity', (f) => writeFileSync(join(f.checkout, 'package.json'), JSON.stringify({ ...sourceManifest, name: 'not-the-editor', version: '0.2.2' })), /package identity/],
   ['wrong package version', (f) => writeFileSync(join(f.checkout, 'package.json'), JSON.stringify({ ...sourceManifest, version: '0.3.0' })), /package identity/],
   ['linked dist content', (f) => symlinkSync(join(f.checkout, 'not-for-publication.txt'), join(f.checkout, 'dist/linked-secret')), /regular files/],
 ]) {
@@ -72,7 +72,7 @@ for (const [name, damage, pattern] of [
     const result = run(f.checkout, 'pack-maintenance.mjs', f.output);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, pattern);
-    assert(!existsSync(join(f.output, 'gocodealone-workflow-editor-0.2.1.tgz')));
+    assert(!existsSync(join(f.output, 'gocodealone-workflow-editor-0.2.2.tgz')));
   });
 }
 
@@ -86,7 +86,7 @@ test('packer rejects missing output argument', (t) => {
 test('packer does not overwrite caller files', (t) => {
   const f = fixture(t);
   mkdirSync(f.output);
-  const destination = join(f.output, 'gocodealone-workflow-editor-0.2.1.tgz');
+  const destination = join(f.output, 'gocodealone-workflow-editor-0.2.2.tgz');
   writeFileSync(destination, 'caller-owned');
   const result = run(f.checkout, 'pack-maintenance.mjs', f.output);
   assert.notEqual(result.status, 0);

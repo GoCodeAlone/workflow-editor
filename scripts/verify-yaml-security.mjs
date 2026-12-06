@@ -76,7 +76,7 @@ function verify(tarballPath, expectedHead) {
     const packageDirectory = join(extraction, 'package');
     const manifest = JSON.parse(readFileSync(join(packageDirectory, 'package.json'), 'utf8'));
     assert.equal(manifest.name, '@gocodealone/workflow-editor', 'packed package identity');
-    assert.equal(manifest.version, '0.2.1', 'packed version');
+    assert.equal(manifest.version, '0.2.2', 'packed version');
     assert.equal(manifest.gitHead, expectedHead, 'packed gitHead');
     const checkout = resolve(dirname(fileURLToPath(import.meta.url)), '..');
     const peers = join(checkout, 'node_modules');
