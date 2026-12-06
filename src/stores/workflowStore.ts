@@ -30,7 +30,12 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   label: string;
   config: Record<string, unknown>;
   synthesized?: boolean;
+  /** Editor-only handler identity for a route-attached step. */
+  pipelineHandlerId?: string;
+  /** Editor-only route identity, scoped to pipelineHandlerId. */
+  pipelineRouteId?: string;
   handlerRoutes?: Array<{
+    pipelineRouteId?: string;
     method: string;
     path: string;
     middlewares?: string[];
@@ -86,6 +91,7 @@ interface WorkflowStore {
   updateNodeConfig: (id: string, config: Record<string, unknown>) => void;
   updateNodeName: (id: string, name: string) => void;
   updateHandlerRoutes: (nodeId: string, routes: Array<{
+    pipelineRouteId?: string;
     method: string;
     path: string;
     middlewares?: string[];

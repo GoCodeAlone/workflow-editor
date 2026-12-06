@@ -152,59 +152,80 @@ export function extractWorkflowEdges(
   return edges;
 }
 
-/**
- * Build pipeline chains from pipeline-flow edges.
- * Returns a map of handler node ID -> ordered list of step nodes in the chain.
- */
-function buildPipelineChains(pipelineFlowEdges: Edge[], nodes: WorkflowNode[]): Map<string, WorkflowNode[]> {
-  const chains = new Map<string, WorkflowNode[]>();
-  if (pipelineFlowEdges.length === 0) return chains;
+interface RoutePipelineChain {
+  routeId?: string;
+  steps: WorkflowNode[];
+}
 
-  const nodeMap = new Map<string, WorkflowNode>();
-  for (const n of nodes) nodeMap.set(n.id, n);
+function invalidRoutePipeline(): never {
+  throw new Error('Route pipelines require distinct, linear chains with an unambiguous route association');
+}
 
-  // Find chain starts: edges where source is a handler (api.query, api.command), not a step.* node
+/** Resolve graph chains without flattening branches or sharing a chain between routes. */
+export function buildPipelineChains(pipelineFlowEdges: Edge[], nodes: WorkflowNode[]): Map<string, RoutePipelineChain[]> {
+  const chains = new Map<string, RoutePipelineChain[]>();
+  const nodeMap = new Map(nodes.map((node) => [node.id, node]));
   const handlerTypes = new Set(['api.query', 'api.command']);
   const chainStarts: Edge[] = [];
-  const stepToStep: Edge[] = [];
-
+  const nextStep = new Map<string, string>();
+  const incoming = new Set<string>();
+  const routeEdges: Edge[] = [];
   for (const edge of pipelineFlowEdges) {
     const sourceNode = nodeMap.get(edge.source);
-    if (sourceNode && handlerTypes.has(sourceNode.data.moduleType)) {
+    const targetNode = nodeMap.get(edge.target);
+    if (!sourceNode || !targetNode || sourceNode.data.synthesized || targetNode.data.synthesized ||
+        !targetNode.data.moduleType.startsWith('step.') || incoming.has(edge.target)) invalidRoutePipeline();
+    incoming.add(edge.target);
+    routeEdges.push(edge);
+    if (handlerTypes.has(sourceNode.data.moduleType)) {
       chainStarts.push(edge);
     } else {
-      stepToStep.push(edge);
+      if (!sourceNode.data.moduleType.startsWith('step.') || nextStep.has(edge.source)) invalidRoutePipeline();
+      nextStep.set(edge.source, edge.target);
     }
   }
-
-  // Build adjacency: source -> target for step-to-step edges
-  const nextStep = new Map<string, string>();
-  for (const edge of stepToStep) {
-    nextStep.set(edge.source, edge.target);
-  }
-
-  // Walk each chain from handler
+  const consumed = new Set<string>();
   for (const startEdge of chainStarts) {
     const handlerId = startEdge.source;
-    const chain: WorkflowNode[] = [];
+    const steps: WorkflowNode[] = [];
+    let routeId: string | undefined;
     let currentId: string | undefined = startEdge.target;
-    const visited = new Set<string>();
-
-    while (currentId && !visited.has(currentId)) {
-      visited.add(currentId);
-      const node = nodeMap.get(currentId);
-      if (node && node.data.moduleType.startsWith('step.')) {
-        chain.push(node);
+    while (currentId) {
+      if (consumed.has(currentId)) invalidRoutePipeline();
+      consumed.add(currentId);
+      const node = nodeMap.get(currentId)!;
+      if (node.data.pipelineHandlerId !== undefined && node.data.pipelineHandlerId !== handlerId) invalidRoutePipeline();
+      const id = node.data.pipelineRouteId;
+      if (id !== undefined) {
+        if (typeof id !== 'string' || !id || (routeId !== undefined && routeId !== id)) invalidRoutePipeline();
+        routeId = id;
       }
+      steps.push(node);
       currentId = nextStep.get(currentId);
     }
-
-    if (chain.length > 0) {
-      chains.set(handlerId, chain);
-    }
+    const handlerChains = chains.get(handlerId) ?? [];
+    if (handlerChains.some((chain) => chain.routeId === routeId)) invalidRoutePipeline();
+    handlerChains.push({ routeId, steps });
+    chains.set(handlerId, handlerChains);
   }
-
+  // Do not turn disconnected route steps or unrooted graph edges into modules.
+  if (routeEdges.some((edge) => !consumed.has(edge.target)) ||
+      nodes.some((node) => (node.data.pipelineHandlerId !== undefined || node.data.pipelineRouteId !== undefined) &&
+        !consumed.has(node.id))) invalidRoutePipeline();
   return chains;
+}
+
+/** Metadata-free saved graphs are supported only for one chain and one route. */
+export function matchRoutePipelineChains(chains: RoutePipelineChain[], routes: Array<{ pipelineRouteId?: string }>): Map<number, WorkflowNode[]> {
+  const matched = new Map<number, WorkflowNode[]>();
+  for (const chain of chains) {
+    const candidates = chain.routeId === undefined
+      ? (chains.length === 1 && routes.length === 1 ? [0] : [])
+      : routes.flatMap((route, index) => route.pipelineRouteId === chain.routeId ? [index] : []);
+    if (candidates.length !== 1 || matched.has(candidates[0])) invalidRoutePipeline();
+    matched.set(candidates[0], chain.steps);
+  }
+  return matched;
 }
 
 export function nodesToConfig(
@@ -251,13 +272,13 @@ export function nodesToConfig(
   }
 
   // Build pipeline chains from pipeline-flow edges
-  // Returns map of handler node ID -> ordered list of step nodes
+  // Retain every route's chain, including all consumed steps for module exclusion.
   const pipelineChains = buildPipelineChains(pipelineFlowEdges, nodes);
   // Step nodes that are part of pipeline-flow chains (excluded from top-level modules)
   const pipelineStepNodeIds = new Set<string>();
-  for (const chain of pipelineChains.values()) {
-    for (const stepNode of chain) {
-      pipelineStepNodeIds.add(stepNode.id);
+  for (const chains of pipelineChains.values()) {
+    for (const chain of chains) {
+      for (const stepNode of chain.steps) pipelineStepNodeIds.add(stepNode.id);
     }
   }
 
@@ -316,6 +337,7 @@ export function nodesToConfig(
 
   // Reconstruct workflows section from typed edges
   const workflows: Record<string, unknown> = {};
+  const exportedPipelineHandlers = new Set<string>();
 
   // Reconstruct HTTP workflows
   if (httpRouteEdges.length > 0 || middlewareChainEdges.length > 0) {
@@ -323,14 +345,36 @@ export function nodesToConfig(
     for (const n of nodes) idToName[n.id] = n.data.label;
 
     // Find server->router edge (label "http")
-    const serverRouterEdge = httpRouteEdges.find(
+    const serverRouterEdges = httpRouteEdges.filter(
       (e) => (e.data as WorkflowEdgeData)?.label === 'http',
     );
+    if (pipelineChains.size > 0 && serverRouterEdges.length > 1) invalidRoutePipeline();
+    let serverRouterEdge = serverRouterEdges[0];
     const routerRouteEdges = httpRouteEdges.filter(
       (e) => (e.data as WorkflowEdgeData)?.label !== 'http' && (e.data as WorkflowEdgeData)?.label !== 'middleware',
     );
 
+    // Older saved graphs can omit the typed server-router edge because import
+    // deduplicated it against a dependency. Recover only a unique direct-route
+    // topology backed by the actual node types and edges; retain that dependency.
+    if (!serverRouterEdge && pipelineChains.size > 0 && middlewareChainEdges.length === 0 &&
+        routerRouteEdges.length > 0 && routerRouteEdges.length === httpRouteEdges.length) {
+      const nodeById = new Map(nodes.map((node) => [node.id, node]));
+      const candidates = dependencyEdges.filter((edge) =>
+        nodeById.get(edge.source)?.data.moduleType === 'http.server' &&
+        nodeById.get(edge.target)?.data.moduleType === 'http.router');
+      if (candidates.length === 1 &&
+          routerRouteEdges.every((edge) => edge.source === candidates[0].target && nodeById.has(edge.target)) &&
+          [...pipelineChains.keys()].every((id) => routerRouteEdges.some((edge) => edge.target === id))) {
+        serverRouterEdge = candidates[0];
+      }
+    }
+
     if (serverRouterEdge) {
+      if (pipelineChains.size > 0 &&
+          (nodes.find((node) => node.id === serverRouterEdge.source)?.data.moduleType !== 'http.server' ||
+           nodes.find((node) => node.id === serverRouterEdge.target)?.data.moduleType !== 'http.router' ||
+           routerRouteEdges.some((edge) => edge.source !== serverRouterEdge.target))) invalidRoutePipeline();
       const httpConfig: Record<string, unknown> = {
         server: idToName[serverRouterEdge.source],
         router: idToName[serverRouterEdge.target],
@@ -418,6 +462,7 @@ export function nodesToConfig(
         pipeline?: { steps: Array<{ name: string; type: string; config?: Record<string, unknown> }> };
       }> = [];
       const handlersWithNodeRoutes = new Set<string>();
+      const entriesByNode = new Map<string, typeof nodeRouteEntries>();
       for (const n of nodes) {
         const hr = n.data.handlerRoutes as Array<{
           method: string;
@@ -427,6 +472,8 @@ export function nodesToConfig(
         }> | undefined;
         if (hr && hr.length > 0) {
           handlersWithNodeRoutes.add(n.data.label);
+          const entries: typeof nodeRouteEntries = [];
+          entriesByNode.set(n.id, entries);
           for (const r of hr) {
             const entry: typeof nodeRouteEntries[number] = {
               method: r.method,
@@ -436,38 +483,32 @@ export function nodesToConfig(
             if (r.middlewares && r.middlewares.length > 0) entry.middlewares = r.middlewares;
             if (r.pipeline && r.pipeline.steps.length > 0) entry.pipeline = r.pipeline;
             nodeRouteEntries.push(entry);
+            entries.push(entry);
           }
         }
       }
-      // Attach pipeline steps from pipeline-flow edge chains to handler routes
+      // Attach each graph chain to its own route, never every route of a handler.
       for (const n of nodes) {
-        const chain = pipelineChains.get(n.id);
-        if (!chain || chain.length === 0) continue;
-        const pipelineSteps = chain.map((stepNode) => ({
-          name: stepNode.data.label,
-          type: stepNode.data.moduleType.replace('step.', ''),
-          ...(stepNode.data.config && Object.keys(stepNode.data.config).length > 0 ? { config: stepNode.data.config } : {}),
-        }));
-        // Check if this handler already has node-level routes
-        const existingEntries = nodeRouteEntries.filter((e) => e.handler === n.data.label);
-        if (existingEntries.length > 0) {
-          // Attach pipeline to existing routes (pipeline-flow chain overrides inline pipeline)
-          for (const entry of existingEntries) {
-            entry.pipeline = { steps: pipelineSteps };
-          }
-        } else {
-          // Check edge-reconstructed routes for this handler
-          const edgeRoutes = routes.filter((r) => r.handler === n.data.label);
-          if (edgeRoutes.length > 0) {
-            handlersWithNodeRoutes.add(n.data.label);
-            for (const r of edgeRoutes) {
-              nodeRouteEntries.push({
-                ...r,
-                pipeline: { steps: pipelineSteps },
-              });
-            }
+        const chains = pipelineChains.get(n.id);
+        if (!chains) continue;
+        const existingEntries = entriesByNode.get(n.id);
+        const targets = existingEntries ?? routes.filter((route) => route.handler === n.data.label);
+        const identities = existingEntries ? n.data.handlerRoutes! : targets.map(() => ({}));
+        const matched = matchRoutePipelineChains(chains, identities);
+        for (const [index, steps] of matched) {
+          const pipeline = { steps: steps.map((step) => ({
+            name: step.data.label,
+            type: step.data.moduleType.replace('step.', ''),
+            ...(step.data.config && Object.keys(step.data.config).length > 0 ? { config: step.data.config } : {}),
+          })) };
+          if (existingEntries) {
+            existingEntries[index].pipeline = pipeline;
+          } else {
+            nodeRouteEntries.push({ ...targets[index], pipeline });
           }
         }
+        if (!existingEntries) handlersWithNodeRoutes.add(n.data.label);
+        exportedPipelineHandlers.add(n.id);
       }
 
       // Keep edge-reconstructed routes for handlers without node-level overrides, then append node-level routes
@@ -483,6 +524,8 @@ export function nodesToConfig(
       workflows.http = httpConfig;
     }
   }
+
+  if ([...pipelineChains.keys()].some((id) => !exportedPipelineHandlers.has(id))) invalidRoutePipeline();
 
   // Reconstruct messaging workflows
   if (messagingEdges.length > 0) {
@@ -570,7 +613,7 @@ export function configToNodes(
   });
 
   // Build routes-by-handler map from HTTP workflows
-  const routesByHandler: Record<string, Array<{ method: string; path: string; middlewares?: string[] }>> = {};
+  const routesByHandler: Record<string, NonNullable<WorkflowNode['data']['handlerRoutes']>> = {};
   for (const [, wfValue] of Object.entries(config.workflows)) {
     const wf = wfValue as Record<string, unknown>;
     if (!wf || typeof wf !== 'object') continue;
@@ -582,11 +625,13 @@ export function configToNodes(
             routesByHandler[route.handler] = [];
           }
           const routeEntry: {
+            pipelineRouteId: string;
             method: string;
             path: string;
             middlewares?: string[];
             pipeline?: { steps: Array<{ name: string; type: string; config?: Record<string, unknown> }> };
           } = {
+            pipelineRouteId: `route_${routesByHandler[route.handler].length}`,
             method: route.method,
             path: route.path,
           };
@@ -676,6 +721,8 @@ export function configToNodes(
             moduleType: stepModuleType,
             label: step.name,
             config: step.config ?? (stepInfo ? { ...stepInfo.defaultConfig } : {}),
+            pipelineHandlerId: node.id,
+            pipelineRouteId: route.pipelineRouteId,
           },
         };
         nodes.push(stepNode);
